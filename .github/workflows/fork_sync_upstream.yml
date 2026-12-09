@@ -1,0 +1,137 @@
+name: Sync Upstream LocalSend & Auto-Release
+
+on:
+  schedule:
+    - cron: '0 3 * * *' # Check daily at 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: 'Specific upstream release tag to sync (leave empty for latest upstream release)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.sync.outputs.should_release }}
+      tag: ${{ steps.sync.outputs.tag }}
+      ref: ${{ steps.sync.outputs.ref }}
+
+    steps:
+      - name: Checkout fork main branch
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check upstream release and sync branch
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$TARGET_TAG" ]; then
+            UPSTREAM_TAG="$TARGET_TAG"
+          else
+            UPSTREAM_TAG=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/localsend/localsend/releases/latest" | jq -r '.tag_name')
+          fi
+
+          if [ -z "$UPSTREAM_TAG" ] || [ "$UPSTREAM_TAG" = "null" ]; then
+            echo "Could not resolve upstream release tag."
+            exit 1
+          fi
+          echo "Latest upstream release tag: ${UPSTREAM_TAG}"
+
+          if gh release view "$UPSTREAM_TAG" >/dev/null 2>&1; then
+            echo "Release ${UPSTREAM_TAG} already exists in ${GITHUB_REPOSITORY}. Nothing to do."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/localsend/localsend.git || git remote set-url upstream https://github.com/localsend/localsend.git
+          git fetch upstream "refs/tags/${UPSTREAM_TAG}:refs/tags/upstream-${UPSTREAM_TAG}" --no-tags
+
+          if git merge-base --is-ancestor "refs/tags/upstream-${UPSTREAM_TAG}" HEAD; then
+            echo "Upstream tag ${UPSTREAM_TAG} is already merged into main."
+          else
+            echo "Merging upstream tag ${UPSTREAM_TAG} into main..."
+            set +e
+            git merge --no-commit --no-ff "refs/tags/upstream-${UPSTREAM_TAG}"
+            MERGE_EXIT=$?
+            set -e
+
+            # Keep .github/workflows identical to HEAD so GITHUB_TOKEN (which lacks workflow write permission) can push cleanly.
+            git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
+            git checkout HEAD -- .github/workflows
+
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            if [ -n "$CONFLICTS" ]; then
+              echo "Merge conflict detected in:"
+              echo "$CONFLICTS"
+              git merge --abort || true
+
+              ISSUE_TITLE="Upstream sync conflict for ${UPSTREAM_TAG}"
+              {
+                echo "Automatic sync with upstream \`localsend/localsend\` tag **${UPSTREAM_TAG}** hit merge conflicts in:"
+                echo ""
+                echo '```'
+                printf '%s\n' "$CONFLICTS"
+                echo '```'
+                echo ""
+                echo "To resolve manually:"
+                echo '```bash'
+                echo "git fetch upstream tag ${UPSTREAM_TAG}"
+                echo "git merge ${UPSTREAM_TAG}"
+                echo "# resolve conflicts, then:"
+                echo "git push origin main"
+                echo "git tag ${UPSTREAM_TAG}"
+                echo "git push origin ${UPSTREAM_TAG}"
+                echo '```'
+              } > issue-body.md
+
+              if ! gh issue list --state open --search "in:title \"${ISSUE_TITLE}\"" --json number --jq '.[0].number' | grep -q '[0-9]'; then
+                gh issue create --title "$ISSUE_TITLE" --body-file issue-body.md
+              fi
+
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            if [ $MERGE_EXIT -ne 0 ] && [ -z "$(git status --porcelain)" ]; then
+              echo "Merge failed unexpectedly."
+              exit 1
+            fi
+
+            git commit -m "chore: sync upstream localsend ${UPSTREAM_TAG}"
+            git push origin main
+          fi
+
+          NEW_SHA=$(git rev-parse HEAD)
+          git tag -f "$UPSTREAM_TAG" "$NEW_SHA"
+          git push origin "refs/tags/${UPSTREAM_TAG}" --force
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "tag=${UPSTREAM_TAG}" >> "$GITHUB_OUTPUT"
+          echo "ref=${NEW_SHA}" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.should_release == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/fork_release_windows.yml
+    with:
+      tag: ${{ needs.sync.outputs.tag }}
+      ref: ${{ needs.sync.outputs.ref }}
+      publish_release: true

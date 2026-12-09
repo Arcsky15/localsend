@@ -25,6 +25,7 @@ import 'package:localsend_app/provider/purchase_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/provider/tv_provider.dart';
+import 'package:localsend_app/provider/update_provider.dart';
 import 'package:localsend_app/provider/version_provider.dart';
 import 'package:localsend_app/provider/window_dimensions_provider.dart';
 import 'package:localsend_app/util/changelog.dart';
@@ -43,6 +44,7 @@ import 'package:localsend_app/util/notification_strings.dart';
 import 'package:localsend_app/util/ui/dynamic_colors.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/widget/dialogs/local_network_dialog.dart';
+import 'package:localsend_app/widget/dialogs/update_dialog.dart';
 import 'package:localsend_app/widget/dialogs/whats_new_dialog.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/dto/file_dto.dart';
@@ -348,6 +350,35 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
     ref.redux(purchaseProvider).dispatchAsync(InitPurchaseStream());
   }
   // [FOSS_REMOVE_END]
+
+  if (appStart && checkPlatformIsDesktop()) {
+    unawaited(_checkForUpdatesOnStart(context, ref));
+  }
+}
+
+Future<void> _checkForUpdatesOnStart(BuildContext context, Ref ref) async {
+  final updateNotifier = ref.notifier(updateProvider);
+  await updateNotifier.ensureInitialized();
+  if (!ref.read(updateProvider).autoCheckEnabled) {
+    return;
+  }
+
+  final release = await updateNotifier.checkForUpdates(manual: false);
+  if (release == null || !context.mounted) {
+    return;
+  }
+
+  final state = ref.read(updateProvider);
+  if (state.skippedVersion == release.version) {
+    return;
+  }
+
+  final startedHidden = ref.read(appArgumentsProvider).contains(startHiddenFlag);
+  if (startedHidden) {
+    return;
+  }
+
+  await UpdateDialog.open(context);
 }
 
 class _HandleShareIntentAction extends AsyncGlobalAction {

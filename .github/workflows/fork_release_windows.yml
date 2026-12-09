@@ -1,0 +1,255 @@
+name: Build & Release Windows (Auto-Update Fork)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (default: v<version from app/pubspec.yaml>)'
+        required: false
+        type: string
+      publish_release:
+        description: 'Publish GitHub Release with .exe, .zip, and SHA256SUMS.txt'
+        required: false
+        default: true
+        type: boolean
+      update_repo:
+        description: 'Override UPDATE_REPO baked into app (default: this repository)'
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.20.0)'
+        required: true
+        type: string
+      ref:
+        description: 'Git ref or commit SHA to build'
+        required: false
+        type: string
+      publish_release:
+        description: 'Publish GitHub Release'
+        required: false
+        default: true
+        type: boolean
+      update_repo:
+        description: 'Override UPDATE_REPO baked into app'
+        required: false
+        type: string
+
+env:
+  FLUTTER_VERSION: '3.41.9'
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      ref: ${{ steps.meta.outputs.ref }}
+      update_repo: ${{ steps.meta.outputs.update_repo }}
+      publish_release: ${{ steps.meta.outputs.publish_release }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_UPDATE_REPO: ${{ inputs.update_repo }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          VERSION=$(sed -n 's/^version: \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' app/pubspec.yaml)
+          if [ -z "$VERSION" ]; then
+            echo "Failed to extract version from app/pubspec.yaml"
+            exit 1
+          fi
+
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${VERSION}"
+          fi
+
+          UPDATE_REPO="${INPUT_UPDATE_REPO:-${GITHUB_REPOSITORY}}"
+          TARGET_REF="${INPUT_REF:-${GITHUB_SHA}}"
+          PUBLISH="${INPUT_PUBLISH:-true}"
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ref=${TARGET_REF}" >> "$GITHUB_OUTPUT"
+          echo "update_repo=${UPDATE_REPO}" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: version=${VERSION}, tag=${TAG}, ref=${TARGET_REF}, update_repo=${UPDATE_REPO}, publish=${PUBLISH}"
+
+      - name: Setup Flutter SDK
+        uses: flutter-actions/setup-flutter@v4
+        with:
+          version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+
+      - name: Dependencies (app)
+        working-directory: app
+        run: flutter pub get
+
+      - name: Dependencies (cargokit - rust_builder)
+        working-directory: packages/localsend_isolates/rust_builder/cargokit/build_tool
+        run: flutter pub get
+
+      - name: Analyze (app)
+        working-directory: app
+        run: flutter analyze
+
+      - name: Test (app)
+        working-directory: app
+        run: flutter test
+
+  build_windows:
+    needs: prepare
+    runs-on: windows-latest
+
+    steps:
+      - name: Fix long file paths
+        run: git config --system core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+
+      # Required by the CMake install step (app/windows/CMakeLists.txt installs localsend_msix_helper.msix)
+      - name: Build MSIX helper
+        run: |
+          $makepri = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\makepri.exe' | Select-Object -Last 1
+          & $makepri.FullName new /pr support\build\msix\content /cf support\build\msix\priconfig.xml /mn support\build\msix\content\AppxManifest.xml /of support\build\msix\content\resources.pri /o
+          & 'C:\Program Files (x86)\Windows Kits\10\App Certification Kit\makeappx.exe' pack /o /d support\build\msix\content /nv /p app\windows\localsend_msix_helper.msix
+
+      - name: Dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Compile for Windows (with UPDATE_REPO)
+        working-directory: app
+        run: flutter build windows --dart-define=UPDATE_REPO=${{ needs.prepare.outputs.update_repo }}
+
+      - name: Prepare Inno Setup payload & compile installer (unsigned)
+        run: |
+          $version = "${{ needs.prepare.outputs.version }}"
+          $innoDir = "${{ runner.temp }}\inno"
+          $outDir = "${{ runner.temp }}\release-assets"
+          New-Item -ItemType Directory -Force -Path $innoDir, $outDir | Out-Null
+
+          Copy-Item -Path "app\build\windows\x64\runner\Release\*" -Destination $innoDir -Recurse
+          Copy-Item -Path "app\assets\packaging\logo.ico" -Destination $innoDir
+          Copy-Item -Path "support\build\windows\x64\*" -Destination $innoDir -Recurse
+
+          # SkipMsixHelper: Add-AppxPackage rejects unsigned sparse packages
+          iscc /DSkipSignTool /DSkipMsixHelper "/DPayloadDir=$innoDir" "/DResultDir=$outDir" support\scripts\compile_windows_exe-inno.iss
+          Move-Item -Path "$outDir\localsend.exe" -Destination "$outDir\LocalSend-$version-windows-x86-64.exe" -Force
+
+      - name: Package Windows portable zip (unsigned)
+        run: |
+          $version = "${{ needs.prepare.outputs.version }}"
+          $portableDir = "${{ runner.temp }}\portable"
+          $outDir = "${{ runner.temp }}\release-assets"
+          New-Item -ItemType Directory -Force -Path $portableDir, $outDir | Out-Null
+
+          Copy-Item -Path "app\build\windows\x64\runner\Release\*" -Destination $portableDir -Recurse
+          Copy-Item -Path "support\build\windows\x64\*" -Destination $portableDir -Recurse
+          Set-Content -Path "$portableDir\settings.json" -Value "{}" -Encoding ascii
+          Remove-Item -Path "$portableDir\localsend_msix_helper.msix", "$portableDir\install_msix_helper.ps1", "$portableDir\localsend_app.exe.manifest" -ErrorAction SilentlyContinue
+
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "$outDir\LocalSend-$version-windows-x86-64.zip" -Force
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          $outDir = "${{ runner.temp }}\release-assets"
+          $lines = Get-ChildItem -Path $outDir -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          [System.IO.File]::WriteAllLines("$outDir\SHA256SUMS.txt", $lines)
+          Get-Content "$outDir\SHA256SUMS.txt"
+
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-release-assets
+          path: ${{ runner.temp }}\release-assets\*
+          if-no-files-found: error
+
+  publish_release:
+    needs: [prepare, build_windows]
+    if: needs.prepare.outputs.publish_release == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v7
+        with:
+          name: windows-release-assets
+          path: release-assets
+
+      - name: Prepare release notes
+        id: notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          UPDATE_REPO: ${{ needs.prepare.outputs.update_repo }}
+        run: |
+          UPSTREAM_BODY=""
+          if RESPONSE=$(curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/localsend/localsend/releases/tags/${TAG}" 2>/dev/null); then
+            UPSTREAM_BODY=$(printf '%s' "$RESPONSE" | jq -r '.body // ""')
+          fi
+
+          {
+            echo "Windows build of LocalSend **${VERSION}** with built-in in-app auto-updater."
+            echo ""
+            echo "- Upstream source: https://github.com/localsend/localsend/releases/tag/${TAG}"
+            echo "- In-app update repository: \`${UPDATE_REPO}\`"
+            echo "- Integrity verification: \`SHA256SUMS.txt\` (automatically verified by the in-app updater)"
+            echo ""
+            echo "> Note: This fork build is unsigned, so Windows SmartScreen may show a warning on the first manual install."
+            if [ -n "$UPSTREAM_BODY" ]; then
+              echo ""
+              echo "---"
+              echo ""
+              echo "### Upstream Release Notes (${TAG})"
+              echo ""
+              printf '%s\n' "$UPSTREAM_BODY"
+            fi
+          } > release-notes.md
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET_REF: ${{ needs.prepare.outputs.ref }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "LocalSend ${TAG}" --notes-file release-notes.md
+            gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$TARGET_REF" \
+              --title "LocalSend ${TAG}" \
+              --notes-file release-notes.md
+          fi

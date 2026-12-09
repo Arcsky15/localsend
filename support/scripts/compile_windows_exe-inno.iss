@@ -103,6 +103,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser skipifnotsilent; Check: ShouldLaunchAfterUpdate
 #ifndef SkipMsixHelper
 Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -Command Add-AppxPackage .\localsend_msix_helper.msix -ExternalLocation $(Get-Location)"; WorkingDir: {app}; Flags: nowait runhidden
 #endif
@@ -144,6 +145,11 @@ begin
     if P > 0 then
       Result := Copy(Result, 1, P - 1);
   end;
+end;
+
+function ShouldLaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:LAUNCHAFTERUPDATE|0}') = '1';
 end;
 
 // The app itself, not this installer, adds the autostart value (autostart_helper.dart). Remove it if it starts this

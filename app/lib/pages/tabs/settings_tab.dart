@@ -29,6 +29,7 @@ import 'package:localsend_app/widget/labeled_checkbox.dart';
 import 'package:localsend_app/widget/local_send_logo.dart';
 import 'package:localsend_app/widget/responsive_list_view.dart';
 import 'package:localsend_app/widget/tv_focus_ring.dart';
+import 'package:localsend_app/widget/update_settings_section.dart';
 import 'package:localsend_isolates/constants.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:refena_flutter/refena_flutter.dart';
@@ -536,6 +537,7 @@ class SettingsTab extends StatelessWidget {
                 ),
               ],
             ),
+            UpdateSettingsSection(advanced: vm.advanced),
             _SettingsSection(
               title: t.settingsTab.other.title,
               padding: const EdgeInsets.only(bottom: 0),
