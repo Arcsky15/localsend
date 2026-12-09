@@ -351,7 +351,7 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
   }
   // [FOSS_REMOVE_END]
 
-  if (appStart && checkPlatformIsDesktop()) {
+  if (appStart && checkPlatformIsDesktop() && context.mounted) {
     unawaited(_checkForUpdatesOnStart(context, ref));
   }
 }

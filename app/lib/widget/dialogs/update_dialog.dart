@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:localsend_app/model/update_info.dart';
 import 'package:localsend_app/provider/update_provider.dart';

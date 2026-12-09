@@ -132,11 +132,8 @@ class UpdateService extends PureNotifier<AppUpdateState> {
   /// Returns the newer [AppUpdateRelease] if found, or `null` when up to date or failed.
   Future<AppUpdateRelease?> checkForUpdates({bool manual = false}) async {
     await ensureInitialized();
-    final isBusy =
-        state.status == UpdateCheckStatus.checking ||
-        state.status == UpdateCheckStatus.downloading ||
-        state.status == UpdateCheckStatus.installing;
-    if (isBusy) {
+    const busyStatuses = {UpdateCheckStatus.checking, UpdateCheckStatus.downloading, UpdateCheckStatus.installing};
+    if (busyStatuses.contains(state.status)) {
       return state.availableRelease;
     }
 
