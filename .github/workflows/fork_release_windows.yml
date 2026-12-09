@@ -145,6 +145,10 @@ jobs:
         working-directory: app
         run: flutter pub get
 
+      - name: Test Windows updater & TLS store
+        working-directory: app
+        run: flutter test test/unit/util/app_updater_test.dart test/unit/util/windows_tls_helper_test.dart
+
       - name: Compile for Windows (with UPDATE_REPO)
         working-directory: app
         run: flutter build windows --dart-define=UPDATE_REPO=${{ needs.prepare.outputs.update_repo }}

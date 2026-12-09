@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:localsend_app/model/update_info.dart';
 import 'package:localsend_app/util/native/exit_helper.dart';
+import 'package:localsend_app/util/native/windows_tls_helper.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -311,7 +312,7 @@ Future<AppUpdateRelease> fetchLatestGitHubRelease({
     throw UpdateException('Invalid GitHub repository: $repository');
   }
 
-  final client = httpClient ?? HttpClient();
+  final client = httpClient ?? createUpdaterHttpClient();
   final ownClient = httpClient == null;
   client.connectionTimeout = const Duration(seconds: 15);
 
@@ -441,7 +442,7 @@ Future<File> downloadUpdateAsset({
     await partFile.delete();
   }
 
-  final client = httpClient ?? HttpClient();
+  final client = httpClient ?? createUpdaterHttpClient();
   final ownClient = httpClient == null;
   client.connectionTimeout = const Duration(seconds: 20);
 
